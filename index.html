@@ -87,8 +87,6 @@
     let lastCamValue = '';
     let lastCamAt = 0;
     let audioCtx = null;
-    let statsRequestInProgress = false;
-    const STATS_REFRESH_MS = 15000;
 
     let gateKey = localStorage.getItem('gateKey') || '';
     if (!gateKey) {
@@ -136,12 +134,11 @@
     }
 
     // POST keeps the gate key and card numbers out of URLs
-    async function api(body, keyOverride) {
-      const requestKey = keyOverride === undefined ? gateKey : keyOverride;
+    async function api(body) {
       const r = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ ...body, key: requestKey }),
+        body: JSON.stringify({ ...body, key: gateKey }),
         cache: 'no-store'
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -167,9 +164,7 @@
       if (!camRunning) setTimeout(() => input.focus(), 50);
     }
 
-    async function refreshStats(silent = false) {
-      if (statsRequestInProgress || !gateKey) return;
-      statsRequestInProgress = true;
+    async function refreshStats() {
       try {
         const s = await apiGetStats();
         if (s.state === 'ERROR') {
@@ -177,18 +172,16 @@
             localStorage.removeItem('gateKey');
           gateKey = '';
             showBanner('ERROR', 'Unauthorised gate key. Click "Change Gate Key".');
-          } else if (!silent) {
+          } else {
             showBanner('ERROR', s.message);
           }
           return;
         }
         for (const id of ['totalIn', 'totalOut', 'insideNow', 'uniqueVisitors']) {
-          document.getElementById(id).textContent = Number(s[id] || 0);
+          document.getElementById(id).textContent = s[id];
         }
       } catch (err) {
-        if (!silent) showBanner('ERROR', 'Could not load counts: ' + err.message);
-      } finally {
-        statsRequestInProgress = false;
+        showBanner('ERROR', 'Could not load counts: ' + err.message);
       }
     }
 
@@ -225,13 +218,9 @@
         const cams = await Html5Qrcode.getCameras();
         if (cams && cams.length > 1) {
           const chosen = camSelect.value;
-          camSelect.replaceChildren();
-          cams.forEach((c, idx) => {
-            const option = document.createElement('option');
-            option.value = c.id;
-            option.textContent = c.label || ('Camera ' + (idx + 1));
-            camSelect.appendChild(option);
-          });
+          camSelect.innerHTML = cams.map((c, idx) =>
+            `<option value="${c.id}">${c.label || 'Camera ' + (idx + 1)}</option>`
+          ).join('');
           if (cams.some(c => c.id === chosen)) camSelect.value = chosen;
           camSelect.style.display = 'inline-block';
         }
@@ -311,73 +300,29 @@
       if (soundEnabled) beep('IN');
     });
 
-    keyBtn.addEventListener('click', async () => {
+    keyBtn.addEventListener('click', () => {
       unlockAudio();
-      const current = (prompt('Enter current gate key') || '').trim();
-      if (!current) {
-        keepFocus();
-        return;
+      if (gateKey) {
+        const current = (prompt('Enter current gate key') || '').trim();
+        if (current !== gateKey) {
+          showBanner('ERROR', 'Incorrect current gate key. Key was not changed.');
+          beep('ERROR');
+          keepFocus();
+          return;
+        }
       }
 
-      const next = (prompt('Enter a new gate key (8+ characters, with at least 1 uppercase letter, 1 number and 1 special character)') || '').trim();
+      const next = (prompt('Enter new gate key') || '').trim();
       if (!next) {
         keepFocus();
         return;
       }
-      if (next.length < 8) {
-        showBanner('ERROR', 'New gate key must contain at least 8 characters.');
-        beep('ERROR');
-        keepFocus();
-        return;
-      }
-      if (!/[A-Z]/.test(next)) {
-        showBanner('ERROR', 'New gate key must contain at least one uppercase letter (A-Z).');
-        beep('ERROR');
-        keepFocus();
-        return;
-      }
-      if (!/[0-9]/.test(next)) {
-        showBanner('ERROR', 'New gate key must contain at least one number (0-9).');
-        beep('ERROR');
-        keepFocus();
-        return;
-      }
-      if (!/[^A-Za-z0-9]/.test(next)) {
-        showBanner('ERROR', 'New gate key must contain at least one special character.');
-        beep('ERROR');
-        keepFocus();
-        return;
-      }
-      if (next === current) {
-        showBanner('ERROR', 'New gate key must be different from the current key.');
-        beep('ERROR');
-        keepFocus();
-        return;
-      }
 
-      keyBtn.disabled = true;
-      keyBtn.textContent = 'Changing Key...';
-      try {
-        const result = await api({ action: 'rotateKey', value: next }, current);
-        if (!result || !result.ok || result.state !== 'KEY_ROTATED') {
-          if (result && result.message === 'Unauthorised') {
-            localStorage.removeItem('gateKey');
-            gateKey = '';
-          }
-          throw new Error((result && result.message) || 'Key rotation failed.');
-        }
-        gateKey = next;
-        localStorage.setItem('gateKey', gateKey);
-        showBanner('IN', 'Gate key changed successfully on the server and this kiosk.');
-        await refreshStats();
-      } catch (err) {
-        showBanner('ERROR', 'Gate key was not changed on this kiosk: ' + err.message);
-        beep('ERROR');
-      } finally {
-        keyBtn.disabled = false;
-        keyBtn.textContent = 'Change Gate Key';
-        keepFocus();
-      }
+      gateKey = next;
+      localStorage.setItem('gateKey', gateKey);
+      showBanner('IN', 'Gate key updated.');
+      refreshStats();
+      keepFocus();
     });
 
     document.getElementById('scanForm').addEventListener('submit', e => {
@@ -387,13 +332,7 @@
 
     input.addEventListener('keydown', () => { unlockAudio(); });
     camBtn.addEventListener('click', toggleCamera);
-    window.addEventListener('load', () => {
-      updateSoundLabel();
-      refreshStats();
-      keepFocus();
-      // Keep the occupancy counters current without requiring a page reload.
-      window.setInterval(() => refreshStats(true), STATS_REFRESH_MS);
-    });
+    window.addEventListener('load', () => { updateSoundLabel(); refreshStats(); keepFocus(); });
     document.addEventListener('click', e => {
       unlockAudio();
       if (![camBtn, camSelect, soundBtn, keyBtn].includes(e.target)) keepFocus();
