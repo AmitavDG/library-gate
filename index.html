@@ -87,6 +87,8 @@
     let lastCamValue = '';
     let lastCamAt = 0;
     let audioCtx = null;
+    let statsRequestInProgress = false;
+    const STATS_REFRESH_MS = 15000;
 
     let gateKey = localStorage.getItem('gateKey') || '';
     if (!gateKey) {
@@ -134,11 +136,12 @@
     }
 
     // POST keeps the gate key and card numbers out of URLs
-    async function api(body) {
+    async function api(body, keyOverride) {
+      const requestKey = keyOverride === undefined ? gateKey : keyOverride;
       const r = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ ...body, key: gateKey }),
+        body: JSON.stringify({ ...body, key: requestKey }),
         cache: 'no-store'
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -164,7 +167,9 @@
       if (!camRunning) setTimeout(() => input.focus(), 50);
     }
 
-    async function refreshStats() {
+    async function refreshStats(silent = false) {
+      if (statsRequestInProgress || !gateKey) return;
+      statsRequestInProgress = true;
       try {
         const s = await apiGetStats();
         if (s.state === 'ERROR') {
@@ -172,16 +177,18 @@
             localStorage.removeItem('gateKey');
           gateKey = '';
             showBanner('ERROR', 'Unauthorised gate key. Click "Change Gate Key".');
-          } else {
+          } else if (!silent) {
             showBanner('ERROR', s.message);
           }
           return;
         }
         for (const id of ['totalIn', 'totalOut', 'insideNow', 'uniqueVisitors']) {
-          document.getElementById(id).textContent = s[id];
+          document.getElementById(id).textContent = Number(s[id] || 0);
         }
       } catch (err) {
-        showBanner('ERROR', 'Could not load counts: ' + err.message);
+        if (!silent) showBanner('ERROR', 'Could not load counts: ' + err.message);
+      } finally {
+        statsRequestInProgress = false;
       }
     }
 
@@ -218,9 +225,13 @@
         const cams = await Html5Qrcode.getCameras();
         if (cams && cams.length > 1) {
           const chosen = camSelect.value;
-          camSelect.innerHTML = cams.map((c, idx) =>
-            `<option value="${c.id}">${c.label || 'Camera ' + (idx + 1)}</option>`
-          ).join('');
+          camSelect.replaceChildren();
+          cams.forEach((c, idx) => {
+            const option = document.createElement('option');
+            option.value = c.id;
+            option.textContent = c.label || ('Camera ' + (idx + 1));
+            camSelect.appendChild(option);
+          });
           if (cams.some(c => c.id === chosen)) camSelect.value = chosen;
           camSelect.style.display = 'inline-block';
         }
@@ -300,29 +311,55 @@
       if (soundEnabled) beep('IN');
     });
 
-    keyBtn.addEventListener('click', () => {
+    keyBtn.addEventListener('click', async () => {
       unlockAudio();
-      if (gateKey) {
-        const current = (prompt('Enter current gate key') || '').trim();
-        if (current !== gateKey) {
-          showBanner('ERROR', 'Incorrect current gate key. Key was not changed.');
-          beep('ERROR');
-          keepFocus();
-          return;
-        }
-      }
-
-      const next = (prompt('Enter new gate key') || '').trim();
-      if (!next) {
+      const current = (prompt('Enter current gate key') || '').trim();
+      if (!current) {
         keepFocus();
         return;
       }
 
-      gateKey = next;
-      localStorage.setItem('gateKey', gateKey);
-      showBanner('IN', 'Gate key updated.');
-      refreshStats();
-      keepFocus();
+      const next = (prompt('Enter a new gate key (minimum 16 characters)') || '').trim();
+      if (!next) {
+        keepFocus();
+        return;
+      }
+      if (next.length < 16) {
+        showBanner('ERROR', 'New gate key must contain at least 16 characters.');
+        beep('ERROR');
+        keepFocus();
+        return;
+      }
+      if (next === current) {
+        showBanner('ERROR', 'New gate key must be different from the current key.');
+        beep('ERROR');
+        keepFocus();
+        return;
+      }
+
+      keyBtn.disabled = true;
+      keyBtn.textContent = 'Changing Key...';
+      try {
+        const result = await api({ action: 'rotateKey', value: next }, current);
+        if (!result || !result.ok || result.state !== 'KEY_ROTATED') {
+          if (result && result.message === 'Unauthorised') {
+            localStorage.removeItem('gateKey');
+            gateKey = '';
+          }
+          throw new Error((result && result.message) || 'Key rotation failed.');
+        }
+        gateKey = next;
+        localStorage.setItem('gateKey', gateKey);
+        showBanner('IN', 'Gate key changed successfully on the server and this kiosk.');
+        await refreshStats();
+      } catch (err) {
+        showBanner('ERROR', 'Gate key was not changed on this kiosk: ' + err.message);
+        beep('ERROR');
+      } finally {
+        keyBtn.disabled = false;
+        keyBtn.textContent = 'Change Gate Key';
+        keepFocus();
+      }
     });
 
     document.getElementById('scanForm').addEventListener('submit', e => {
@@ -332,7 +369,13 @@
 
     input.addEventListener('keydown', () => { unlockAudio(); });
     camBtn.addEventListener('click', toggleCamera);
-    window.addEventListener('load', () => { updateSoundLabel(); refreshStats(); keepFocus(); });
+    window.addEventListener('load', () => {
+      updateSoundLabel();
+      refreshStats();
+      keepFocus();
+      // Keep the occupancy counters current without requiring a page reload.
+      window.setInterval(() => refreshStats(true), STATS_REFRESH_MS);
+    });
     document.addEventListener('click', e => {
       unlockAudio();
       if (![camBtn, camSelect, soundBtn, keyBtn].includes(e.target)) keepFocus();
