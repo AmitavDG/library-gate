@@ -133,23 +133,20 @@
       } catch (_) {}
     }
 
-    async function apiGetStats() {
-      const qs = new URLSearchParams({ action: 'stats', key: gateKey });
-      const r = await fetch(API_URL + '?' + qs, { cache: 'no-store' });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
-    }
-
-    async function apiScan(value) {
+    // POST keeps the gate key and card numbers out of URLs
+    async function api(body) {
       const r = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'scan', value: value, key: gateKey }),
+        body: JSON.stringify({ ...body, key: gateKey }),
         cache: 'no-store'
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }
+
+    const apiGetStats = () => api({ action: 'stats' });
+    const apiScan = value => api({ action: 'scan', value });
 
     function showBanner(state, text) {
       banner.className = 'banner ' + (state || '');
@@ -173,6 +170,7 @@
         if (s.state === 'ERROR') {
           if (s.message === 'Unauthorised') {
             localStorage.removeItem('gateKey');
+          gateKey = '';
             showBanner('ERROR', 'Unauthorised gate key. Click "Change Gate Key".');
           } else {
             showBanner('ERROR', s.message);
@@ -198,6 +196,7 @@
         const res = await apiScan(trimmed);
         if (res.message === 'Unauthorised') {
           localStorage.removeItem('gateKey');
+          gateKey = '';
           showBanner('ERROR', 'Unauthorised gate key. Click "Change Gate Key".');
           return;
         }
@@ -218,9 +217,11 @@
       try {
         const cams = await Html5Qrcode.getCameras();
         if (cams && cams.length > 1) {
+          const chosen = camSelect.value;
           camSelect.innerHTML = cams.map((c, idx) =>
             `<option value="${c.id}">${c.label || 'Camera ' + (idx + 1)}</option>`
           ).join('');
+          if (cams.some(c => c.id === chosen)) camSelect.value = chosen;
           camSelect.style.display = 'inline-block';
         }
       } catch (_) {}
@@ -251,7 +252,8 @@
             {
               fps: 10,
               qrbox: (w, h) => ({ width: Math.floor(w * 0.9), height: Math.floor(h * 0.6) }),
-              videoConstraints: { width: { ideal: 1280 }, height: { ideal: 720 } }
+              // The camera choice must be in here: the library ignores `source` otherwise
+              videoConstraints: { ...source, width: { ideal: 1280 }, height: { ideal: 720 } }
             },
             decodedText => {
               const now = Date.now();
