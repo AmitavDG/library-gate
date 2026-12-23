@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Library Gate Entry/Exit</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; background: #f5f6f8; color: #111; }
+    .card { max-width: 680px; margin: 0 auto; background: #fff; padding: 24px; border-radius: 10px; border: 1px solid #ddd; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0; }
+    .stat { border: 1px solid #e2e5ea; border-radius: 8px; padding: 12px; text-align: center; }
+    .stat .num { font-size: 28px; font-weight: 700; }
+    input { width: 100%; box-sizing: border-box; font-size: 22px; padding: 12px; margin-top: 8px; }
+    .row { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
+    button { padding: 10px 16px; font-size: 15px; border-radius: 8px; border: 1px solid #ccc; background: #fff; cursor: pointer; }
+    button:hover { background: #f0f2f5; }
+    #readerWrap { display: none; margin-top: 14px; border: 1px solid #e2e5ea; border-radius: 8px; padding: 10px; background: #fafafa; }
+    #reader { width: 100%; }
+    .banner { margin-top: 16px; padding: 16px; border-radius: 8px; font-size: 20px; font-weight: 700; background: #eef1f5; }
+    .IN { background: #e6f4ea; color: #137333; }
+    .OUT { background: #e8f0fe; color: #1967d2; }
+    .COOLDOWN { background: #fef7e0; color: #b06000; }
+    .UNKNOWN, .ALERT, .ERROR { background: #fce8e6; color: #c5221f; }
+    .hint { font-size: 13px; color: #555; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Library Gate Entry / Exit</h2>
+    <div class="stats">
+      <div class="stat"><div>IN</div><div class="num" id="totalIn">0</div></div>
+      <div class="stat"><div>OUT</div><div class="num" id="totalOut">0</div></div>
+      <div class="stat"><div>Inside</div><div class="num" id="insideNow">0</div></div>
+      <div class="stat"><div>Unique</div><div class="num" id="uniqueVisitors">0</div></div>
+    </div>
+
+    <form id="scanForm">
+      <label for="scanInput">Scan Card / RFID</label>
+      <input id="scanInput" type="text" autocomplete="off" autofocus placeholder="Scan cardnumber and press Enter" />
+    </form>
+
+    <div class="row">
+      <button type="button" id="camBtn">Enable Webcam Scanner</button>
+      <span class="hint" id="camStatus">USB wedge / keyboard mode active</span>
+    </div>
+
+    <div id="readerWrap">
+      <div id="reader"></div>
+    </div>
+
+    <div id="banner" class="banner">Ready for scan</div>
+  </div>
+
+  <script>
+    // Paste your Apps Script web app URL (ends in /exec)
+    const API_URL = 'https://script.google.com/macros/s/AKfycbwRXG-7qyu_11EpTgw-_crfeL-JT5UQAiQK_5hqUgtwJ8pH92vdvA3CJ6homGis5VJQ/exec';
+
+    const input = document.getElementById('scanInput');
+    const banner = document.getElementById('banner');
+    const camBtn = document.getElementById('camBtn');
+    const camStatus = document.getElementById('camStatus');
+    const readerWrap = document.getElementById('readerWrap');
+
+    let html5QrCode = null;
+    let camRunning = false;
+    let lastCamValue = '';
+    let lastCamAt = 0;
+
+    let gateKey = localStorage.getItem('gateKey');
+    if (!gateKey) {
+      gateKey = (prompt('Enter gate key') || '').trim();
+      localStorage.setItem('gateKey', gateKey);
+    }
+
+    async function api(action, value = '') {
+      const qs = new URLSearchParams({ action, value, key: gateKey });
+      const r = await fetch(API_URL + '?' + qs, { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const data = await r.json();
+      if (data.message === 'Unauthorised') {
+        localStorage.removeItem('gateKey');
+        data.message = 'Wrong gate key. Reload the page and enter it again.';
+      }
+      return data;
+    }
+
+    function showBanner(state, text) {
+      banner.className = 'banner ' + (state || '');
+      banner.textContent = text;
+    }
+
+    function keepFocus() {
+      if (!camRunning) {
+        setTimeout(() => input.focus(), 50);
+      }
+    }
+
+    async function refreshStats() {
+      try {
+        const s = await api('stats');
+        if (s.state === 'ERROR') {
+          showBanner('ERROR', s.message);
+          return;
+        }
+        for (const id of ['totalIn', 'totalOut', 'insideNow', 'uniqueVisitors']) {
+          document.getElementById(id).textContent = s[id];
+        }
+      } catch (err) {
+        showBanner('ERROR', 'Could not load counts: ' + err.message);
+      }
+    }
+
+    async function submitScan(raw) {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed) return;
+
+      input.value = '';
+      showBanner('', 'Checking ' + trimmed + '...');
+
+      try {
+        const res = await api('scan', trimmed);
+        const who = res.displayName ? `${res.displayName} (${res.cardnumber})` : trimmed;
+        showBanner(res.state, `${res.state}: ${who} — ${res.message}`);
+        if (res.ok) refreshStats();
+      } catch (err) {
+        showBanner('ERROR', 'Error: ' + err.message);
+      }
+      keepFocus();
+    }
+
+    document.getElementById('scanForm').addEventListener('submit', e => {
+      e.preventDefault();
+      submitScan(input.value);
+    });
+
+    async function toggleCamera() {
+      if (typeof Html5Qrcode === 'undefined') {
+        camStatus.textContent = 'Scanner library failed to load (check network/CDN).';
+        return;
+      }
+
+      if (!camRunning) {
+        readerWrap.style.display = 'block';
+        camStatus.textContent = 'Starting camera...';
+        html5QrCode = html5QrCode || new Html5Qrcode('reader', {
+          formatsToSupport: [
+            Html5QrcodeSupportedFormats.QR_CODE,
+            Html5QrcodeSupportedFormats.CODE_128,
+            Html5QrcodeSupportedFormats.CODE_39
+          ]
+        });
+
+        try {
+          await html5QrCode.start(
+            { facingMode: 'environment' },
+            {
+              fps: 10,
+              qrbox: (w, h) => ({ width: Math.floor(w * 0.9), height: Math.floor(h * 0.6) }),
+              // Higher resolution so thin barcode lines can be resolved
+              videoConstraints: {
+                facingMode: 'environment',
+                width: { ideal: 1280 },
+                height: { ideal: 720 }
+              }
+            },
+            decodedText => {
+              const now = Date.now();
+              const clean = String(decodedText || '').trim();
+              if (!clean) return;
+              // Brief client debounce so multi-frame reads don't spam Apps Script
+              if (clean === lastCamValue && (now - lastCamAt) < 3000) return;
+              lastCamValue = clean;
+              lastCamAt = now;
+              submitScan(clean);
+            },
+            () => {}
+          );
+          camRunning = true;
+          camBtn.textContent = 'Stop Webcam Scanner';
+          camStatus.textContent = 'Webcam active — hold card steady';
+        } catch (err) {
+          readerWrap.style.display = 'none';
+          camStatus.textContent = 'Camera blocked/unavailable: ' + (err && err.message ? err.message : err);
+          keepFocus();
+        }
+      } else {
+        try {
+          await html5QrCode.stop();
+          await html5QrCode.clear();
+        } catch (_) {}
+        camRunning = false;
+        readerWrap.style.display = 'none';
+        camBtn.textContent = 'Enable Webcam Scanner';
+        camStatus.textContent = 'USB wedge / keyboard mode active';
+        keepFocus();
+      }
+    }
+
+    camBtn.addEventListener('click', toggleCamera);
+    window.addEventListener('load', () => { refreshStats(); keepFocus(); });
+    document.addEventListener('click', e => {
+      if (e.target !== camBtn) keepFocus();
+    });
+  </script>
+</body>
+</html>
