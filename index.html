@@ -167,11 +167,12 @@
             decodedText => {
               const now = Date.now();
               const clean = String(decodedText || '').trim();
-              if (!clean) return;
+              if (!clean || !camRunning) return;
               // Brief client debounce so multi-frame reads don't spam Apps Script
               if (clean === lastCamValue && (now - lastCamAt) < 3000) return;
               lastCamValue = clean;
               lastCamAt = now;
+              stopCamera();
               submitScan(clean);
             },
             () => {}
@@ -185,16 +186,21 @@
           keepFocus();
         }
       } else {
-        try {
-          await html5QrCode.stop();
-          await html5QrCode.clear();
-        } catch (_) {}
-        camRunning = false;
-        readerWrap.style.display = 'none';
-        camBtn.textContent = 'Enable Webcam Scanner';
-        camStatus.textContent = 'USB wedge / keyboard mode active';
-        keepFocus();
+        await stopCamera();
       }
+    }
+
+    async function stopCamera() {
+      if (!camRunning) return;
+      camRunning = false; // set first, so extra frames are ignored
+      try {
+        await html5QrCode.stop();
+        await html5QrCode.clear();
+      } catch (_) {}
+      readerWrap.style.display = 'none';
+      camBtn.textContent = 'Enable Webcam Scanner';
+      camStatus.textContent = 'USB wedge / keyboard mode active';
+      keepFocus();
     }
 
     camBtn.addEventListener('click', toggleCamera);
