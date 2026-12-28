@@ -23,8 +23,10 @@
     .OUT { background: #e8f0fe; color: #1967d2; }
     .VISITOR_IN { background: #e0f2f1; color: #00695c; }
     .VISITOR_OUT { background: #f3e5f5; color: #6a1b9a; }
+    .CHECKOUT_ALERT { background: #fff3e0; color: #e65100; }
     .COOLDOWN { background: #fef7e0; color: #b06000; }
     .UNKNOWN, .ALERT, .ERROR { background: #fce8e6; color: #c5221f; }
+    .loansBox { display: none; margin-top: 8px; padding: 10px 12px; border-radius: 8px; border: 1px solid #ffcc80; background: #fff8e1; font-size: 13px; color: #5d4037; }
     .hint { font-size: 13px; color: #555; }
     .recent { margin-top: 18px; font-size: 13px; color: #444; }
     .recent ul { margin: 6px 0 0; padding-left: 18px; }
@@ -67,6 +69,7 @@
     </div>
 
     <div id="banner" class="banner">Ready for scan</div>
+    <div id="loansBox" class="loansBox"></div>
 
     <div class="recent">
       <strong>Recent Scans</strong>
@@ -79,6 +82,7 @@
 
     const input = document.getElementById('scanInput');
     const banner = document.getElementById('banner');
+    const loansBox = document.getElementById('loansBox');
     const camBtn = document.getElementById('camBtn');
     const camSelect = document.getElementById('cameraSelect');
     const camStatus = document.getElementById('camStatus');
@@ -127,8 +131,10 @@
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'sine';
-        const isGood = ['IN', 'OUT', 'VISITOR_IN', 'VISITOR_OUT', 'NEED_HEADCOUNT'].includes(state);
-        osc.frequency.setValueAtTime(isGood ? 880 : 320, now);
+        const freq = ['IN', 'OUT', 'VISITOR_IN', 'VISITOR_OUT', 'NEED_HEADCOUNT'].includes(state)
+          ? 880
+          : state === 'CHECKOUT_ALERT' ? 560 : 320;
+        osc.frequency.setValueAtTime(freq, now);
 
         gain.gain.setValueAtTime(0.0001, now);
         gain.gain.exponentialRampToValueAtTime(0.12, now + 0.015);
@@ -158,6 +164,17 @@
     function showBanner(state, text) {
       banner.className = 'banner ' + (state || '');
       banner.textContent = text;
+    }
+
+    function showLoans(res) {
+      if (res && res.loansCount > 0 && res.loansSummary) {
+        const ov = res.overdueCount > 0 ? ` (${res.overdueCount} overdue)` : '';
+        loansBox.textContent = `Checked-out items (${res.loansCount}${ov}): ${res.loansSummary}`;
+        loansBox.style.display = 'block';
+      } else {
+        loansBox.style.display = 'none';
+        loansBox.textContent = '';
+      }
     }
 
     function pushRecent(text) {
@@ -200,6 +217,7 @@
       if (!trimmed) return;
       unlockAudio();
       input.value = '';
+      showLoans(null);
       showBanner('', 'Checking ' + trimmed + '...');
 
       try {
@@ -233,6 +251,7 @@
         const who = res.displayName ? `${res.displayName} (${res.cardnumber}${hcNote})` : trimmed;
         const msg = `${res.state}: ${who} — ${res.message}`;
         showBanner(res.state, msg);
+        showLoans(res);
         pushRecent(`${res.time || ''} — ${msg}`);
         beep(res.state);
         if (res.ok) refreshStats();
@@ -282,7 +301,6 @@
             {
               fps: 10,
               qrbox: (w, h) => ({ width: Math.floor(w * 0.9), height: Math.floor(h * 0.6) }),
-              // The camera choice must be in here: the library ignores `source` otherwise
               videoConstraints: { ...source, width: { ideal: 1280 }, height: { ideal: 720 } }
             },
             decodedText => {
