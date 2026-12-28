@@ -12,9 +12,6 @@
     .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0; }
     .stat { border: 1px solid #e2e5ea; border-radius: 8px; padding: 12px; text-align: center; }
     .stat .num { font-size: 28px; font-weight: 700; }
-    .stale-box { display: none; margin-top: 12px; padding: 12px 14px; border-radius: 8px; border: 1px solid #f2b8b5; background: #fce8e6; color: #8c1d18; font-size: 14px; }
-    .stale-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(140,29,24,0.2); }
-    .stale-box button { padding: 5px 10px; font-size: 12px; background: #fff; color: #8c1d18; border-color: #c5221f; }
     input, select { font-size: 16px; padding: 10px; border-radius: 8px; border: 1px solid #ccc; }
     #scanInput { width: 100%; box-sizing: border-box; font-size: 22px; padding: 12px; margin-top: 8px; }
     .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
@@ -24,7 +21,9 @@
     .banner { margin-top: 16px; padding: 16px; border-radius: 8px; font-size: 20px; font-weight: 700; background: #eef1f5; }
     .IN { background: #e6f4ea; color: #137333; }
     .OUT { background: #e8f0fe; color: #1967d2; }
-    .COOLDOWN, .STALE_OPEN { background: #fef7e0; color: #b06000; }
+    .VISITOR_IN { background: #e0f2f1; color: #00695c; }
+    .VISITOR_OUT { background: #f3e5f5; color: #6a1b9a; }
+    .COOLDOWN { background: #fef7e0; color: #b06000; }
     .UNKNOWN, .ALERT, .ERROR { background: #fce8e6; color: #c5221f; }
     .hint { font-size: 13px; color: #555; }
     .recent { margin-top: 18px; font-size: 13px; color: #444; }
@@ -48,7 +47,9 @@
       <div class="stat"><div>Unique</div><div class="num" id="uniqueVisitors">0</div></div>
     </div>
 
-    <div id="staleBox" class="stale-box"></div>
+    <div class="hint" id="visitorSummary" style="text-align:center; margin:-6px 0 12px;">
+      Temp Passes — IN: 0 | OUT: 0 | Inside: 0 | Headcount IN: 0 (Groups: 0)
+    </div>
 
     <form id="scanForm">
       <label for="scanInput">Scan Card / RFID</label>
@@ -78,12 +79,12 @@
 
     const input = document.getElementById('scanInput');
     const banner = document.getElementById('banner');
-    const staleBox = document.getElementById('staleBox');
     const camBtn = document.getElementById('camBtn');
     const camSelect = document.getElementById('cameraSelect');
     const camStatus = document.getElementById('camStatus');
     const readerWrap = document.getElementById('readerWrap');
     const recentList = document.getElementById('recentList');
+    const visitorSummary = document.getElementById('visitorSummary');
     const soundBtn = document.getElementById('soundBtn');
     const keyBtn = document.getElementById('keyBtn');
 
@@ -126,7 +127,8 @@
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = 'sine';
-        osc.frequency.setValueAtTime((state === 'IN' || state === 'OUT') ? 880 : 320, now);
+        const isGood = ['IN', 'OUT', 'VISITOR_IN', 'VISITOR_OUT', 'NEED_HEADCOUNT'].includes(state);
+        osc.frequency.setValueAtTime(isGood ? 880 : 320, now);
 
         gain.gain.setValueAtTime(0.0001, now);
         gain.gain.exponentialRampToValueAtTime(0.12, now + 0.015);
@@ -139,6 +141,7 @@
       } catch (_) {}
     }
 
+    // POST keeps the gate key and card numbers out of URLs
     async function api(body) {
       const r = await fetch(API_URL, {
         method: 'POST',
@@ -151,38 +154,10 @@
     }
 
     const apiGetStats = () => api({ action: 'stats' });
-    const apiScan = value => api({ action: 'scan', value });
-    const apiResolveStale = (value, reason) => api({ action: 'resolveStale', value, reason });
 
     function showBanner(state, text) {
       banner.className = 'banner ' + (state || '');
       banner.textContent = text;
-    }
-
-    function escapeHtml(v) {
-      return String(v == null ? '' : v)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-    }
-
-    function renderStaleAlert(sessions) {
-      const list = Array.isArray(sessions) ? sessions : [];
-      if (!list.length) {
-        staleBox.style.display = 'none';
-        staleBox.innerHTML = '';
-        return;
-      }
-      staleBox.style.display = 'block';
-      staleBox.innerHTML =
-        `<strong>Carryover Alert:</strong> ${list.length} patron(s) entered on a prior date and have not scanned OUT (verify physical sweep before closing):` +
-        list.map(s =>
-          `<div class="stale-item">
-            <span><strong>${escapeHtml(s.cardnumber)}</strong> — IN ${escapeHtml(s.inDate)} ${escapeHtml(s.inTime)} (${escapeHtml(s.category || 'UNKNOWN')})</span>
-            <button type="button" data-resolve="${escapeHtml(s.cardnumber)}">Close Stale OUT</button>
-          </div>`
-        ).join('');
     }
 
     function pushRecent(text) {
@@ -210,15 +185,17 @@
           return;
         }
         for (const id of ['totalIn', 'totalOut', 'insideNow', 'uniqueVisitors']) {
-          document.getElementById(id).textContent = s[id];
+          document.getElementById(id).textContent = s[id] ?? 0;
         }
-        renderStaleAlert(s.staleOpenSessions);
+        visitorSummary.textContent =
+          `Temp Passes — IN: ${s.visitorIn || 0} | OUT: ${s.visitorOut || 0} | Inside: ${s.visitorsInside || 0} | ` +
+          `Headcount IN: ${s.totalHeadcountIn || 0} (Groups: ${s.groupHeadcountIn || 0})`;
       } catch (err) {
         showBanner('ERROR', 'Could not load counts: ' + err.message);
       }
     }
 
-    async function submitScan(raw) {
+    async function submitScan(raw, forcedHeadcount) {
       const trimmed = String(raw || '').trim();
       if (!trimmed) return;
       unlockAudio();
@@ -226,15 +203,31 @@
       showBanner('', 'Checking ' + trimmed + '...');
 
       try {
-        const res = await apiScan(trimmed);
+        const payload = { action: 'scan', value: trimmed };
+        if (forcedHeadcount !== undefined) payload.headcount = forcedHeadcount;
+
+        let res = await api(payload);
+        if (res.state === 'NEED_HEADCOUNT') {
+          beep('NEED_HEADCOUNT');
+          const entered = prompt(`Group pass ${trimmed} — enter number of visitors (e.g. 25):`, '1');
+          if (entered === null) {
+            showBanner('COOLDOWN', 'Group check-in cancelled.');
+            keepFocus();
+            return;
+          }
+          const hc = Math.max(1, parseInt(entered, 10) || 1);
+          res = await api({ action: 'scan', value: trimmed, headcount: hc });
+        }
+
         if (res.message === 'Unauthorised') {
           localStorage.removeItem('gateKey');
           gateKey = '';
           showBanner('ERROR', 'Unauthorised gate key. Click "Change Gate Key".');
           return;
         }
-        if (res.staleOpenSessions) renderStaleAlert(res.staleOpenSessions);
-        const who = res.displayName ? `${res.displayName} (${res.cardnumber})` : trimmed;
+
+        const hcNote = res.category === 'GROUP' && res.direction === 'IN' ? ` · ${res.headcount} ppl` : '';
+        const who = res.displayName ? `${res.displayName} (${res.cardnumber}${hcNote})` : trimmed;
         const msg = `${res.state}: ${who} — ${res.message}`;
         showBanner(res.state, msg);
         pushRecent(`${res.time || ''} — ${msg}`);
@@ -246,29 +239,6 @@
       keepFocus();
     }
 
-    staleBox.addEventListener('click', async e => {
-      const btn = e.target && e.target.closest('button[data-resolve]');
-      if (!btn) return;
-      const card = btn.getAttribute('data-resolve');
-      if (!card) return;
-      const reason = prompt(
-        `Reason for closing prior-day IN for ${card} (e.g., Swept clear / Forgot checkout):`,
-        'STALE_CLOSE_SWEPT'
-      );
-      if (reason === null) return;
-      try {
-        const res = await apiResolveStale(card, reason);
-        showBanner(res.ok ? 'OUT' : 'ERROR', res.message);
-        if (res.staleOpenSessions) renderStaleAlert(res.staleOpenSessions);
-        pushRecent(`${res.time || ''} — ${res.message}`);
-        beep(res.ok ? 'OUT' : 'ERROR');
-        refreshStats();
-      } catch (err) {
-        showBanner('ERROR', 'Could not resolve stale session: ' + err.message);
-      }
-      keepFocus();
-    });
-
     async function populateCameras() {
       if (typeof Html5Qrcode === 'undefined' || !Html5Qrcode.getCameras) return;
       try {
@@ -276,7 +246,7 @@
         if (cams && cams.length > 1) {
           const chosen = camSelect.value;
           camSelect.innerHTML = cams.map((c, idx) =>
-            `<option value="${c.id}">${escapeHtml(c.label || 'Camera ' + (idx + 1))}</option>`
+            `<option value="${c.id}">${c.label || 'Camera ' + (idx + 1)}</option>`
           ).join('');
           if (cams.some(c => c.id === chosen)) camSelect.value = chosen;
           camSelect.style.display = 'inline-block';
@@ -309,6 +279,7 @@
             {
               fps: 10,
               qrbox: (w, h) => ({ width: Math.floor(w * 0.9), height: Math.floor(h * 0.6) }),
+              // The camera choice must be in here: the library ignores `source` otherwise
               videoConstraints: { ...source, width: { ideal: 1280 }, height: { ideal: 720 } }
             },
             decodedText => {
@@ -391,10 +362,9 @@
     window.addEventListener('load', () => { updateSoundLabel(); refreshStats(); keepFocus(); });
     document.addEventListener('click', e => {
       unlockAudio();
-      if (![camBtn, camSelect, soundBtn, keyBtn].includes(e.target) && !staleBox.contains(e.target)) {
-        keepFocus();
-      }
+      if (![camBtn, camSelect, soundBtn, keyBtn].includes(e.target)) keepFocus();
     });
   </script>
 </body>
 </html>
+```[cite: 2]
