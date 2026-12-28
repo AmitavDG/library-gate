@@ -48,7 +48,7 @@
     </div>
 
     <div class="hint" id="visitorSummary" style="text-align:center; margin:-6px 0 12px;">
-      Temp Passes — IN: 0 | OUT: 0 | Inside: 0 | Headcount IN: 0 (Groups: 0)
+      Temp Passes — IN: 0 | OUT: 0 | Inside: 0 | GRP+VIPTM HC IN: 0 (GRP: 0, VIPTM: 0)
     </div>
 
     <form id="scanForm">
@@ -189,7 +189,7 @@
         }
         visitorSummary.textContent =
           `Temp Passes — IN: ${s.visitorIn || 0} | OUT: ${s.visitorOut || 0} | Inside: ${s.visitorsInside || 0} | ` +
-          `Headcount IN: ${s.totalHeadcountIn || 0} (Groups: ${s.groupHeadcountIn || 0})`;
+          `GRP+VIPTM HC IN: ${s.totalHeadcountIn || 0} (GRP: ${s.groupHeadcountIn || 0}, VIPTM: ${s.vipTeamHeadcountIn || 0})`;
       } catch (err) {
         showBanner('ERROR', 'Could not load counts: ' + err.message);
       }
@@ -209,9 +209,10 @@
         let res = await api(payload);
         if (res.state === 'NEED_HEADCOUNT') {
           beep('NEED_HEADCOUNT');
-          const entered = prompt(`Group pass ${trimmed} — enter number of visitors (e.g. 25):`, '1');
+          const label = res.displayName || 'Group / VIP Team';
+          const entered = prompt(`${label} (${trimmed}) — enter headcount:`, '1');
           if (entered === null) {
-            showBanner('COOLDOWN', 'Group check-in cancelled.');
+            showBanner('COOLDOWN', 'Check-in cancelled.');
             keepFocus();
             return;
           }
@@ -226,7 +227,9 @@
           return;
         }
 
-        const hcNote = res.category === 'GROUP' && res.direction === 'IN' ? ` · ${res.headcount} ppl` : '';
+        const hcNote = (['GROUP', 'VIP_TEAM'].includes(res.category) && res.headcount != null)
+          ? ` · ${res.headcount} ppl`
+          : '';
         const who = res.displayName ? `${res.displayName} (${res.cardnumber}${hcNote})` : trimmed;
         const msg = `${res.state}: ${who} — ${res.message}`;
         showBanner(res.state, msg);
